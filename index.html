@@ -1102,7 +1102,15 @@ function renderTopBar(title, color, icon){
 }
 
 function renderHome(){
-  let html = `<div class="home-grid">`;
+  let html = '';
+  const campeones = Object.entries(GAMES).map(([key, meta]) => ({ key, meta, champ: getChampion(key) })).filter(c => c.champ);
+  if(campeones.length){
+    html += `<div class="champion-banner" style="text-align:left;">
+      <div class="label" style="text-align:center;">🏆 ${campeones.length === 1 ? 'Campeón' : 'Campeones'} de la Falla</div>
+      ${campeones.map(c => `<div style="margin-top:8px;display:flex;align-items:center;gap:10px;"><span style="font-size:20px;">${c.meta.icon}</span><span><span style="font-size:11px;text-transform:uppercase;letter-spacing:.08em;font-weight:700;">${esc(c.meta.name)}${isIndividual(c.key) ? '' : ' · parejas'}</span><br><span style="font-family:'Anton',sans-serif;font-size:19px;">${esc(c.champ)}</span></span></div>`).join('')}
+    </div>`;
+  }
+  html += `<div class="home-grid">`;
   Object.entries(GAMES).forEach(([key,meta]) => {
     const g = state.games[key];
     const champ = getChampion(key);
