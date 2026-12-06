@@ -807,9 +807,49 @@ function fmtFecha(f){
   return new Date(parts[0], parts[1]-1, parts[2]).toLocaleDateString('es-ES', { weekday:'short', day:'numeric', month:'short' });
 }
 
+// ---- Eliminatoria (opcional, tras la liguilla) ----
+function findRonda(game, id){
+  const g = state.games[game];
+  return [...(g.rondas || []), ...((g.elim && g.elim.rondas) || [])].find(r => r.id === id);
+}
+function liguillaTerminada(game){
+  const rs = state.games[game].rondas || [];
+  return rs.length > 0 && rs.every(r => r.mesas.every(m => m.jugada));
+}
+function eliminatoriaCruces(game){
+  const ids = computeStandings(game).slice(0, 4).map(s => s.id);
+  return tableSize(game) === 4 ? [{ nombre:'Final', mesas:[['Mesa final', ids]] }]
+    : [{ nombre:'Semifinales', mesas:[['Semifinal 1', [ids[0], ids[3]]], ['Semifinal 2', [ids[1], ids[2]]]] }];
+}
+function empezarElim(game){
+  const g = state.games[game];
+  const mk = (label, js) => ({ id: uid(), label, jugadores: js, jugada:false, ganadorId:null, puntos:null });
+  g.elim = { rondas: eliminatoriaCruces(game).map((f, i) => ({ id: uid(), nombre: f.nombre, elim:true, numero: i + 1, fecha:'', descansa:[], mesas: f.mesas.map(([l, js]) => mk(l, js)) })) };
+}
+function avanzarElim(game){
+  const g = state.games[game];
+  if(!g.elim) return;
+  const semi = g.elim.rondas.find(r => r.nombre === 'Semifinales');
+  if(!semi) return;
+  const fin = g.elim.rondas.find(r => r.nombre === 'Final');
+  if(!semi.mesas.every(m => m.jugada && m.ganadorId)){ if(fin) g.elim.rondas = g.elim.rondas.filter(r => r !== fin); return; }
+  const js = semi.mesas.map(m => m.ganadorId);
+  if(!fin){
+    g.elim.rondas.push({ id: uid(), nombre:'Final', elim:true, numero:2, fecha:'', descansa:[], mesas:[{ id: uid(), label:'Final', jugadores: js, jugada:false, ganadorId:null, puntos:null }] });
+  } else {
+    const m = fin.mesas[0];
+    if(m.jugadores.join('|') !== js.join('|')){ m.jugadores = js; m.jugada = false; m.nulo = false; m.ganadorId = null; m.puntos = null; m.camas = null; }
+  }
+}
+
 function getChampion(game){
   const g = state.games[game];
   if(g.finalizado && g.campeon) return g.campeon;
+  if(g.elim){
+    const fin = g.elim.rondas.find(r => r.nombre === 'Final');
+    const m = fin && fin.mesas[0];
+    return (m && m.jugada && m.ganadorId) ? pairName(game, m.ganadorId) : null;
+  }
   const rondas = g.rondas || [];
   if(!rondas.length) return null;
   if(!rondas.every(r => r.mesas.every(m => m.jugada))) return null;
@@ -847,14 +887,14 @@ function renderRondaCard(game, ronda){
   let html = '';
     html += `<div class="card">
       <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:4px;">
-        <h2 style="margin:0;">Ronda ${ronda.numero}${ronda.fecha ? ' · ' + esc(fmtFecha(ronda.fecha)) : ''}</h2>
+        <h2 style="margin:0;">${ronda.elim ? '🥊 ' + esc(ronda.nombre) : 'Ronda ' + ronda.numero}${ronda.fecha ? ' · ' + esc(fmtFecha(ronda.fecha)) : ''}</h2>
         <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
           ${fin ? '' : `<form data-action="set-ronda-fecha" data-game="${game}" data-ronda="${ronda.id}" style="display:flex;gap:6px;align-items:center;">
             <span style="font-size:12px;color:#54607a;">📅</span>
             <input type="date" name="fecha" value="${esc(ronda.fecha||'')}" style="width:auto;">
             <button class="btn secondary small" type="submit">Guardar fecha</button>
           </form>
-          <button class="iconbtn" data-action="delete-ronda" data-game="${game}" data-id="${ronda.id}" title="Eliminar esta ronda">🗑</button>`}
+          ${ronda.elim ? '' : `<button class="iconbtn" data-action="delete-ronda" data-game="${game}" data-id="${ronda.id}" title="Eliminar esta ronda">🗑</button>`}`}
         </div>
       </div>`;
     if((ronda.descansa||[]).length){
@@ -867,7 +907,7 @@ function renderRondaCard(game, ronda){
         <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
           <strong>${esc(mesa.label)}</strong>
           <span>
-            ${fin ? '' : `<button class="iconbtn" data-action="edit-mesa-jugadores" data-game="${game}" data-ronda="${ronda.id}" data-id="${mesa.id}" title="Cambiar ${unidades} de esta mesa">👥</button>`}
+            ${fin || ronda.elim ? '' : `<button class="iconbtn" data-action="edit-mesa-jugadores" data-game="${game}" data-ronda="${ronda.id}" data-id="${mesa.id}" title="Cambiar ${unidades} de esta mesa">👥</button>`}
             ${mesa.jugada && !editando && !fin ? `<button class="iconbtn" data-action="edit-mesa" data-game="${game}" data-ronda="${ronda.id}" data-id="${mesa.id}" title="Editar resultado">✏️</button>` : ''}
           </span>
         </div>
@@ -896,7 +936,7 @@ function renderRondaCard(game, ronda){
           html += `<form ${formAttrs}>
             ${mesa.jugadores.map((pid, i) => `<label style="${lbl}">🛏 Camas · ${esc(pairName(game, pid))}<br><input type="number" name="camas${i}" min="0" max="${maxC}" placeholder="${game === 'truc' ? '0-2' : 'Camas'}" value="${mesa.jugada && cm[pid] !== undefined ? esc(String(cm[pid])) : ''}" style="width:90px;margin-top:4px;" required></label>`).join('')}
             <button class="btn small" type="submit">Guardar resultado</button>
-            <button class="btn secondary small" type="button" data-action="mesa-nadie" data-game="${game}" data-ronda="${ronda.id}" data-id="${mesa.id}" title="Si nadie de la mesa se presenta: se guarda 0 para todos y no gana nadie">🚫 No se presenta nadie</button>
+            ${ronda.elim ? '' : `<button class="btn secondary small" type="button" data-action="mesa-nadie" data-game="${game}" data-ronda="${ronda.id}" data-id="${mesa.id}" title="Si nadie de la mesa se presenta: se guarda 0 para todos y no gana nadie">🚫 No se presenta nadie</button>`}
             ${cancel}
           </form>
           <div class="note" style="margin-top:4px;">${game === 'truc' ? 'La partida termina cuando una pareja llega a 2 camas (2-0 o 2-1).' : 'Anota las camas ganadas por cada pareja (no puede haber empate).'} La pareja ganadora se calcula sola.</div>`;
@@ -908,7 +948,7 @@ function renderRondaCard(game, ronda){
             <label style="${lbl}">🏆 ${individual ? 'Jugador ganador' : 'Pareja ganadora'}<br><select name="ganador" required style="margin-top:4px;">${options}</select></label>
             ${campo}
             <button class="btn small" type="submit">Guardar resultado</button>
-            <button class="btn secondary small" type="button" data-action="mesa-nadie" data-game="${game}" data-ronda="${ronda.id}" data-id="${mesa.id}" title="Si nadie de la mesa se presenta: se guarda 0 para todos y no gana nadie">🚫 No se presenta nadie</button>
+            ${ronda.elim ? '' : `<button class="btn secondary small" type="button" data-action="mesa-nadie" data-game="${game}" data-ronda="${ronda.id}" data-id="${mesa.id}" title="Si nadie de la mesa se presenta: se guarda 0 para todos y no gana nadie">🚫 No se presenta nadie</button>`}
             ${cancel}
           </form>`;
         }
@@ -933,7 +973,7 @@ function renderMesas(game){
   const gm = state.games[game];
   {
     const rds = gm.rondas || [];
-    const todas = rds.length > 0 && rds.every(r => r.mesas.every(m => m.jugada));
+    const todas = gm.elim ? !!getChampion(game) : (rds.length > 0 && rds.every(r => r.mesas.every(m => m.jugada)));
     const campeon = getChampion(game);
     const etq = individual ? 'Campeón' : 'Campeones';
     if(gm.finalizado){
@@ -959,6 +999,22 @@ function renderMesas(game){
   </div>`;
 
   if(gm.finalizado) return html + `<div class="note">Todos los resultados están en la pestaña «Calendario».</div>`;
+  if(gm.elim){
+    const nm = id => esc(pairName(game, id));
+    const pend = gm.elim.rondas.find(r => r.mesas.some(m => !m.jugada));
+    html += `<div class="card"><h2>🥊 Eliminatoria</h2>
+      <p style="font-size:12.5px;color:#54607a;margin:-6px 0 10px;">${individual ? 'Final: los 4 primeros de la clasificación juegan una mesa.' : 'Semifinales: 1.º contra 4.º y 2.º contra 3.º de la clasificación. Los ganadores juegan la final.'} Todos los cruces están también en «Calendario».</p>
+      ${unlocked ? `<button class="btn secondary small" data-action="cancelar-elim" data-game="${game}">✖ Cancelar eliminatoria</button>` : ''}
+    </div>`;
+    html += pend ? renderRondaCard(game, pend) : `<div class="card"><div class="empty">🎉 Eliminatoria terminada.</div></div>`;
+    return html;
+  }
+  if(liguillaTerminada(game) && unlocked && g.pairs.length >= 4){
+    html += `<div class="card"><h2>🥊 Eliminatoria</h2>
+      <p style="font-size:12.5px;color:#54607a;margin:-6px 0 10px;">${individual ? 'Una mesa final con los 4 primeros de la clasificación.' : 'Semifinales (1.º–4.º y 2.º–3.º) y final con los 4 primeros de la clasificación.'} Opcional: si no la quieres, cierra el torneo con el primero de la clasificación.</p>
+      <button class="btn" data-action="empezar-elim" data-game="${game}">🥊 Pasar a la eliminatoria</button>
+    </div>`;
+  }
   const n = g.pairs.length;
   const hayRondas = g.rondas.length > 0;
   html += `<div class="card"><h2>🎲 Mesas</h2>
@@ -1187,6 +1243,10 @@ function renderCalendario(game){
     }
     html += renderRondaCard(game, r);
   });
+  if(g.elim){
+    html += `<div style="margin:14px 2px 6px;font-weight:700;color:var(--paper);font-size:15px;">🥊 Eliminatoria</div>`;
+    g.elim.rondas.forEach(r => { html += renderRondaCard(game, r); });
+  }
   return html;
 }
 
@@ -1336,6 +1396,30 @@ document.addEventListener('click', e => {
       if(usaCamas(game)){ mesa.camas = {}; mesa.jugadores.forEach(pid => { mesa.camas[pid] = 0; }); } else mesa.camas = null;
       editingMesa = null;
       saveData(); render();
+    };
+    unlocked ? run() : showPinModal(run);
+    return;
+  }
+  const elimBtn = e.target.closest('[data-action="empezar-elim"]');
+  if(elimBtn){
+    const game = elimBtn.dataset.game;
+    const run = () => {
+      const g = state.games[game];
+      if(g.elim || !liguillaTerminada(game)) return;
+      const nm = id => pairName(game, id);
+      const txt = eliminatoriaCruces(game).map(f => f.nombre + ': ' + f.mesas.map(([l, js]) => js.map(nm).join(tableSize(game) === 4 ? ', ' : ' vs ')).join(' · ')).join('\n');
+      if(!confirm('Eliminatoria con los 4 primeros de la clasificación:\n\n' + txt + '\n\n¿Empezar?')) return;
+      empezarElim(game); saveData(); render();
+    };
+    unlocked ? run() : showPinModal(run);
+    return;
+  }
+  const noElimBtn = e.target.closest('[data-action="cancelar-elim"]');
+  if(noElimBtn){
+    const game = noElimBtn.dataset.game;
+    const run = () => {
+      if(!confirm('¿Cancelar la eliminatoria? Se borrarán sus cruces y resultados.')) return;
+      state.games[game].elim = null; saveData(); render();
     };
     unlocked ? run() : showPinModal(run);
     return;
@@ -1532,7 +1616,7 @@ document.addEventListener('submit', e => {
   const run = () => {
     if(action === 'mesa-resultado'){
       const ronda = form.dataset.ronda, id = form.dataset.id;
-      const r = (state.games[game].rondas||[]).find(r => r.id === ronda);
+      const r = findRonda(game, ronda);
       const mesa = r && r.mesas.find(m => m.id === id);
       if(mesa && usaCamas(game)){
         const c = mesa.jugadores.map((_, i) => Number(fd.get('camas' + i)));
@@ -1564,8 +1648,10 @@ document.addEventListener('submit', e => {
       editingMesa = null;
     }
 
+    avanzarElim(game);
+
     if(action === 'set-ronda-fecha'){
-      const r = (state.games[game].rondas||[]).find(r => r.id === form.dataset.ronda);
+      const r = findRonda(game, form.dataset.ronda);
       if(r) r.fecha = (fd.get('fecha')||'').trim();
     }
 
