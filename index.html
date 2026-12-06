@@ -655,7 +655,7 @@ function showEditMesaModal(game, rondaId, mesaId){
     ronda.mesas.forEach((m, a) => {
       const cambia = cambiada(a);
       m.jugadores = js[a];
-      if(cambia){ m.jugada = false; m.ganadorId = null; m.puntos = null; m.camas = null; }
+      if(cambia){ m.jugada = false; m.nulo = false; m.ganadorId = null; m.puntos = null; m.camas = null; }
     });
     root.innerHTML = '';
     saveData();
@@ -770,7 +770,7 @@ function computeStandings(game){
   g.pairs.forEach(p => stats[p.id] = { id:p.id, nombre:pairDisplayName(p), pj:0, g:0, puntos:0, fuera:0, cf:0, cc:0 });
   (g.rondas||[]).forEach(ronda => {
     ronda.mesas.forEach(mesa => {
-      if(!mesa.jugada) return;
+      if(!mesa.jugada || mesa.nulo) return;   // mesa desierta: no cuenta para nadie
       mesa.jugadores.forEach(pid => { if(stats[pid]) stats[pid].pj++; });
       if(usaCamas(game) && mesa.camas){
         mesa.jugadores.forEach(pid => {
@@ -809,6 +809,7 @@ function fmtFecha(f){
 
 function getChampion(game){
   const g = state.games[game];
+  if(g.finalizado && g.campeon) return g.campeon;
   const rondas = g.rondas || [];
   if(!rondas.length) return null;
   if(!rondas.every(r => r.mesas.every(m => m.jugada))) return null;
@@ -842,17 +843,18 @@ function renderRondaCard(game, ronda){
   const g = state.games[game];
   const individual = isIndividual(game);
   const unidades = individual ? 'jugadores' : 'parejas';
+  const fin = !!g.finalizado;   // torneo cerrado: los resultados ya no se tocan
   let html = '';
     html += `<div class="card">
       <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:4px;">
         <h2 style="margin:0;">Ronda ${ronda.numero}${ronda.fecha ? ' · ' + esc(fmtFecha(ronda.fecha)) : ''}</h2>
         <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
-          <form data-action="set-ronda-fecha" data-game="${game}" data-ronda="${ronda.id}" style="display:flex;gap:6px;align-items:center;">
+          ${fin ? '' : `<form data-action="set-ronda-fecha" data-game="${game}" data-ronda="${ronda.id}" style="display:flex;gap:6px;align-items:center;">
             <span style="font-size:12px;color:#54607a;">📅</span>
             <input type="date" name="fecha" value="${esc(ronda.fecha||'')}" style="width:auto;">
             <button class="btn secondary small" type="submit">Guardar fecha</button>
           </form>
-          <button class="iconbtn" data-action="delete-ronda" data-game="${game}" data-id="${ronda.id}" title="Eliminar esta ronda">🗑</button>
+          <button class="iconbtn" data-action="delete-ronda" data-game="${game}" data-id="${ronda.id}" title="Eliminar esta ronda">🗑</button>`}
         </div>
       </div>`;
     if((ronda.descansa||[]).length){
@@ -865,14 +867,16 @@ function renderRondaCard(game, ronda){
         <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
           <strong>${esc(mesa.label)}</strong>
           <span>
-            <button class="iconbtn" data-action="edit-mesa-jugadores" data-game="${game}" data-ronda="${ronda.id}" data-id="${mesa.id}" title="Cambiar ${unidades} de esta mesa">👥</button>
-            ${mesa.jugada && !editando ? `<button class="iconbtn" data-action="edit-mesa" data-game="${game}" data-ronda="${ronda.id}" data-id="${mesa.id}" title="Editar resultado">✏️</button>` : ''}
+            ${fin ? '' : `<button class="iconbtn" data-action="edit-mesa-jugadores" data-game="${game}" data-ronda="${ronda.id}" data-id="${mesa.id}" title="Cambiar ${unidades} de esta mesa">👥</button>`}
+            ${mesa.jugada && !editando && !fin ? `<button class="iconbtn" data-action="edit-mesa" data-game="${game}" data-ronda="${ronda.id}" data-id="${mesa.id}" title="Editar resultado">✏️</button>` : ''}
           </span>
         </div>
         <div class="names" style="margin:6px 0;">${nombres.map(esc).join(individual ? ' · ' : ' vs ')}</div>`;
       if(mesa.jugada && !editando){
         const nom = pid => esc(pairName(game, pid));
-        if(usaCamas(game)){
+        if(mesa.nulo){
+          html += `<div class="score">⚪ No se presentó nadie · todos a 0 · no gana nadie</div>`;
+        } else if(usaCamas(game)){
           const cm = mesa.camas || {};
           html += `<div class="score"><span class="win">🏆 ${nom(mesa.ganadorId)}</span> gana · camas: ${mesa.jugadores.map(pid => `${nom(pid)} <strong>${Number(cm[pid])||0}</strong>`).join(' — ')}</div>`;
         } else if(game === 'parchis'){
@@ -892,6 +896,7 @@ function renderRondaCard(game, ronda){
           html += `<form ${formAttrs}>
             ${mesa.jugadores.map((pid, i) => `<label style="${lbl}">🛏 Camas · ${esc(pairName(game, pid))}<br><input type="number" name="camas${i}" min="0" max="${maxC}" placeholder="${game === 'truc' ? '0-2' : 'Camas'}" value="${mesa.jugada && cm[pid] !== undefined ? esc(String(cm[pid])) : ''}" style="width:90px;margin-top:4px;" required></label>`).join('')}
             <button class="btn small" type="submit">Guardar resultado</button>
+            <button class="btn secondary small" type="button" data-action="mesa-nadie" data-game="${game}" data-ronda="${ronda.id}" data-id="${mesa.id}" title="Si nadie de la mesa se presenta: se guarda 0 para todos y no gana nadie">🚫 No se presenta nadie</button>
             ${cancel}
           </form>
           <div class="note" style="margin-top:4px;">${game === 'truc' ? 'La partida termina cuando una pareja llega a 2 camas (2-0 o 2-1).' : 'Anota las camas ganadas por cada pareja (no puede haber empate).'} La pareja ganadora se calcula sola.</div>`;
@@ -903,6 +908,7 @@ function renderRondaCard(game, ronda){
             <label style="${lbl}">🏆 ${individual ? 'Jugador ganador' : 'Pareja ganadora'}<br><select name="ganador" required style="margin-top:4px;">${options}</select></label>
             ${campo}
             <button class="btn small" type="submit">Guardar resultado</button>
+            <button class="btn secondary small" type="button" data-action="mesa-nadie" data-game="${game}" data-ronda="${ronda.id}" data-id="${mesa.id}" title="Si nadie de la mesa se presenta: se guarda 0 para todos y no gana nadie">🚫 No se presenta nadie</button>
             ${cancel}
           </form>`;
         }
@@ -924,6 +930,23 @@ function renderMesas(game){
     return `<div class="card"><div class="empty">Añade ${unidades} primero en la pestaña «Apuntarse» para poder sortear las mesas.</div></div>`;
   }
   let html = '';
+  const gm = state.games[game];
+  {
+    const rds = gm.rondas || [];
+    const todas = rds.length > 0 && rds.every(r => r.mesas.every(m => m.jugada));
+    const campeon = getChampion(game);
+    const etq = individual ? 'Campeón' : 'Campeones';
+    if(gm.finalizado){
+      html += `<div class="champion-banner"><div class="label">🏁 Torneo cerrado · ${etq}</div><div class="name">🏆 ${esc(gm.campeon || campeon || '')}</div></div>
+      ${unlocked ? `<div style="margin:-6px 0 14px;"><button class="btn secondary small" data-action="reabrir-torneo" data-game="${game}">↩️ Reabrir torneo</button></div>` : ''}`;
+    } else if(todas && campeon){
+      html += `<div class="champion-banner"><div class="label">${etq} · pendiente de cerrar</div><div class="name">🏆 ${esc(campeon)}</div></div>
+      <div style="margin:-6px 0 14px;"><button class="btn" data-action="cerrar-torneo" data-game="${game}">🏁 Cerrar torneo con ${individual ? 'el ganador' : 'la pareja ganadora'}</button>
+      <div class="note" style="margin-top:6px;">Al cerrar, los resultados quedan bloqueados y se publica ${individual ? 'el campeón' : 'la pareja campeona'}. Se puede reabrir con el PIN.</div></div>`;
+    } else if(todas){
+      html += `<div class="note" style="margin:0 0 14px;">⚖️ Se han jugado todas las mesas pero hay empate en cabeza, así que todavía no hay ganador. Revisa los resultados o decide el desempate antes de cerrar.</div>`;
+    }
+  }
   const standings = computeStandings(game);
   html += `<div class="card"><h2>🏆 Clasificación general</h2>
   <table class="standings"><thead><tr><th>${individual?'Jugador':'Pareja'}</th><th>Partidas jugadas</th><th>Victorias</th>${usaCamas(game) ? '<th>Camas +</th><th>Camas −</th>' : game==='parchis' ? '<th>Fichas rivales fuera</th>' : '<th>Puntos</th>'}</tr></thead><tbody>` +
@@ -935,6 +958,7 @@ function renderMesas(game){
     : 'Gana quien más partidas haya ganado. En caso de empate a victorias, gana quien menos puntos acumule en las partidas ganadas.'}</div>
   </div>`;
 
+  if(gm.finalizado) return html + `<div class="note">Todos los resultados están en la pestaña «Calendario».</div>`;
   const n = g.pairs.length;
   const hayRondas = g.rondas.length > 0;
   html += `<div class="card"><h2>🎲 Mesas</h2>
@@ -1127,6 +1151,7 @@ function renderResumen(){
 // Resumen corto del resultado de una mesa (para el calendario)
 function resumenMesa(game, mesa){
   if(!mesa.jugada) return '<span style="color:#7c8598;">por jugar</span>';
+  if(mesa.nulo) return '⚪ <strong>No se presentó nadie</strong> · 0 – 0 · no gana nadie';
   const nom = esc(pairName(game, mesa.ganadorId));
   if(usaCamas(game)){
     const cm = mesa.camas || {};
@@ -1289,6 +1314,48 @@ document.addEventListener('click', e => {
         ? `🧮 Con ${n} jugadores bastan ${R} rondas para que todos coincidan en mesa con todos (mínimo encontrado). Ya está puesto en el campo «Rondas»: pulsa el sorteo.`
         : `🧮 Con ${n} parejas hacen falta ${R} rondas para que todas se enfrenten entre sí${n % 2 ? ' (una descansa en cada ronda)' : ''}. Ya está puesto en el campo «Rondas»: pulsa el sorteo.`);
     }, 30);
+    return;
+  }
+  const nadieBtn = e.target.closest('[data-action="mesa-nadie"]');
+  if(nadieBtn){
+    const { game, ronda, id } = nadieBtn.dataset;
+    const run = () => {
+      const r = (state.games[game].rondas||[]).find(r => r.id === ronda);
+      const mesa = r && r.mesas.find(m => m.id === id);
+      if(!mesa) return;
+      if(!confirm('¿Registrar que no se presenta nadie en esta mesa? Quedan todos a 0 y no gana nadie.')) return;
+      mesa.jugada = true; mesa.nulo = true; mesa.ganadorId = null; mesa.puntos = 0;
+      if(usaCamas(game)){ mesa.camas = {}; mesa.jugadores.forEach(pid => { mesa.camas[pid] = 0; }); } else mesa.camas = null;
+      editingMesa = null;
+      saveData(); render();
+    };
+    unlocked ? run() : showPinModal(run);
+    return;
+  }
+  const cierraBtn = e.target.closest('[data-action="cerrar-torneo"]');
+  if(cierraBtn){
+    const game = cierraBtn.dataset.game;
+    const run = () => {
+      const g = state.games[game];
+      const campeon = getChampion(game);
+      if(!campeon){ alert('Todavía no hay ganador: faltan mesas por jugar o hay empate.'); return; }
+      if(!confirm('¿Cerrar el torneo con ' + campeon + ' como ganador? Los resultados quedarán bloqueados (se puede reabrir con el PIN).')) return;
+      g.finalizado = true; g.campeon = campeon; g.finalizadoEn = new Date().toISOString(); g.cerrado = true;
+      saveData(); render();
+    };
+    unlocked ? run() : showPinModal(run);
+    return;
+  }
+  const reabreBtn = e.target.closest('[data-action="reabrir-torneo"]');
+  if(reabreBtn){
+    const game = reabreBtn.dataset.game;
+    const run = () => {
+      if(!confirm('¿Reabrir el torneo? Se podrán volver a editar los resultados.')) return;
+      const g = state.games[game];
+      delete g.finalizado; delete g.campeon; delete g.finalizadoEn;
+      saveData(); render();
+    };
+    unlocked ? run() : showPinModal(run);
     return;
   }
   const tg = e.target.closest('[data-action="toggle-inscripciones"]');
@@ -1475,6 +1542,7 @@ document.addEventListener('submit', e => {
         mesa.ganadorId = c[0] > c[1] ? mesa.jugadores[0] : mesa.jugadores[1];
         mesa.puntos = null;
         mesa.jugada = true;
+        mesa.nulo = false;
       } else if(mesa){
         const ganadorId = fd.get('ganador');
         const puntos = Number(fd.get('puntos'));
@@ -1482,6 +1550,7 @@ document.addEventListener('submit', e => {
           mesa.ganadorId = ganadorId;
           mesa.puntos = isNaN(puntos) ? 0 : puntos;
           mesa.jugada = true;
+          mesa.nulo = false;
         }
       }
       editingMesa = null;
